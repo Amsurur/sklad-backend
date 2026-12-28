@@ -1,4 +1,5 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
 import { authErrors, errors, idParams, listOf, pageQuery, searchQuery } from '../../lib/schemas.js';
 import { shipmentSchema } from '../shipments/schema.js';
 import {
@@ -69,6 +70,29 @@ export const wholesalersRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     (request) => service.updateWholesaler(request.params.id, request.body),
+  );
+
+  app.delete(
+    '/wholesalers/:id',
+    {
+      schema: {
+        tags,
+        security,
+        summary: 'Удалить оптовика',
+        description:
+          'Без истории запись удаляется совсем, с историей скрывается из списков. 409 IN_USE: причина в message.',
+        params: idParams,
+        response: {
+          204: z.null().describe('Удалено'),
+          ...authErrors,
+          ...errors(400, 404, [409, 'IN_USE']),
+        },
+      },
+    },
+    async (request, reply) => {
+      await service.deleteWholesaler(request.params.id);
+      return reply.status(204).send(null);
+    },
   );
 
   app.get(

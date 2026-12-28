@@ -1,4 +1,5 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
 import { authErrors, errors, idParams, listOf } from '../../lib/schemas.js';
 import { shopInput, shopPatch, shopSchema } from './schema.js';
 import * as service from './service.js';
@@ -47,5 +48,28 @@ export const shopsRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     (request) => service.updateShop(request.params.id, request.body),
+  );
+
+  app.delete(
+    '/shops/:id',
+    {
+      schema: {
+        tags,
+        security,
+        summary: 'Удалить магазин',
+        description:
+          'Без истории запись удаляется совсем, с историей скрывается из списков. 409 IN_USE: причина в message.',
+        params: idParams,
+        response: {
+          204: z.null().describe('Удалено'),
+          ...authErrors,
+          ...errors(400, 404, [409, 'IN_USE']),
+        },
+      },
+    },
+    async (request, reply) => {
+      await service.deleteShop(request.params.id);
+      return reply.status(204).send(null);
+    },
   );
 };

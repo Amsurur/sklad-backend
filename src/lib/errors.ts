@@ -8,6 +8,7 @@ export type ErrorCode =
   | 'FORBIDDEN'
   | 'NOT_FOUND'
   | 'CONFLICT'
+  | 'IN_USE'
   | 'INSUFFICIENT_STOCK'
   | 'INVALID_STATUS'
   | 'PAYMENT_EXCEEDS_DEBT'
@@ -47,6 +48,9 @@ export class AppError extends Error {
   }
   static validation(details: { path: string; message: string }[]) {
     return new AppError(400, 'VALIDATION_ERROR', 'Проверьте поля', details);
+  }
+  static inUse(message: string) {
+    return new AppError(409, 'IN_USE', message);
   }
   static invalidStatus() {
     return new AppError(409, 'INVALID_STATUS', 'Статус уже изменился');

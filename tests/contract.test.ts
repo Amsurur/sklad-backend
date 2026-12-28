@@ -10,6 +10,7 @@ GET /products
 POST /products
 GET /products/{id}
 PATCH /products/{id}
+DELETE /products/{id}
 GET /products/{id}/movements
 GET /receipts
 POST /receipts
@@ -17,6 +18,7 @@ GET /receipts/{id}
 GET /shops
 POST /shops
 PATCH /shops/{id}
+DELETE /shops/{id}
 GET /cashiers
 POST /cashiers
 PATCH /cashiers/{id}
@@ -26,6 +28,7 @@ GET /wholesalers
 POST /wholesalers
 GET /wholesalers/{id}
 PATCH /wholesalers/{id}
+DELETE /wholesalers/{id}
 GET /wholesalers/{id}/shipments
 GET /wholesalers/{id}/payments
 POST /wholesalers/{id}/payments
@@ -77,7 +80,7 @@ beforeAll(async () => {
 afterAll(() => app.close());
 
 const call = (endpoint: string, token?: string, payload?: object) => {
-  const [method, path] = endpoint.split(' ') as ['GET' | 'POST' | 'PATCH', string];
+  const [method, path] = endpoint.split(' ') as ['GET' | 'POST' | 'PATCH' | 'DELETE', string];
   return app.inject({
     method,
     url: `/api/v1${path.replace('{id}', '00000000-0000-4000-8000-000000000000')}`,

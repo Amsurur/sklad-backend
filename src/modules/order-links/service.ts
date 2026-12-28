@@ -1,8 +1,9 @@
 import type { OrderLink, Prisma } from '@prisma/client';
 import type { z } from 'zod';
+import { keepAlive } from '../../lib/alive.js';
 import { AppError } from '../../lib/errors.js';
 import { pageArgs, toPage, type PageQuery } from '../../lib/pagination.js';
-import { prisma } from '../../lib/prisma.js';
+import { prisma, type Tx } from '../../lib/prisma.js';
 import { findProducts } from '../../lib/stock.js';
 import { createLinkToken } from '../../lib/tokens.js';
 import type { orderLinkInput, orderLinkSchema } from './schema.js';
@@ -15,7 +16,7 @@ export function linkStatus(link: Pick<OrderLink, 'expiresAt' | 'isActive'>) {
 
 const include = {
   wholesaler: { select: { id: true, name: true } },
-  _count: { select: { items: true } },
+  _count: { select: { items: { where: { product: { deletedAt: null } } } } },
 } satisfies Prisma.OrderLinkInclude;
 
 function toLink(
@@ -37,28 +38,39 @@ export async function listLinks(query: PageQuery) {
   return toPage(rows.map(toLink), query.limit);
 }
 
-export async function createLink(input: z.output<typeof orderLinkInput>) {
-  const { wholesalerId, expiresAt, items } = input;
-  await findProducts(
-    prisma,
-    items.map((i) => i.productId),
-  );
-  if (wholesalerId && !(await prisma.wholesaler.findUnique({ where: { id: wholesalerId } }))) {
+async function requireWholesaler(tx: Tx, id: string): Promise<void> {
+  if (!(await keepAlive(tx, 'Wholesaler', [id])).has(id)) {
     throw AppError.notFound('Оптовик не найден');
   }
-  return toLink(
-    await prisma.orderLink.create({
-      data: {
-        token: createLinkToken(),
-        wholesalerId: wholesalerId ?? null,
-        expiresAt: expiresAt ? new Date(expiresAt) : null,
-        items: { create: items },
-      },
-      include,
-    }),
-  );
+}
+
+export async function createLink(input: z.output<typeof orderLinkInput>) {
+  const { wholesalerId, expiresAt, items } = input;
+  return prisma.$transaction(async (tx) => {
+    await findProducts(
+      tx,
+      items.map((i) => i.productId),
+    );
+    if (wholesalerId) await requireWholesaler(tx, wholesalerId);
+    return toLink(
+      await tx.orderLink.create({
+        data: {
+          token: createLinkToken(),
+          wholesalerId: wholesalerId ?? null,
+          expiresAt: expiresAt ? new Date(expiresAt) : null,
+          items: { create: items },
+        },
+        include,
+      }),
+    );
+  });
 }
 
 export async function setLinkActive(id: string, isActive: boolean) {
-  return toLink(await prisma.orderLink.update({ where: { id }, data: { isActive }, include }));
+  return prisma.$transaction(async (tx) => {
+    const link = await tx.orderLink.findUnique({ where: { id }, select: { wholesalerId: true } });
+    // Ссылку удалённого оптовика включить нельзя
+    if (isActive && link?.wholesalerId) await requireWholesaler(tx, link.wholesalerId);
+    return toLink(await tx.orderLink.update({ where: { id }, data: { isActive }, include }));
+  });
 }

@@ -1,6 +1,7 @@
 // Движение остатков. Все функции вызываются только внутри transaction.
 
 import { Prisma } from '@prisma/client';
+import { keepAlive } from './alive.js';
 import { AppError, type StockShortage } from './errors.js';
 import type { Tx } from './prisma.js';
 
@@ -138,9 +139,10 @@ export async function stockByProduct(
   return result;
 }
 
-/** 404, если хотя бы одного товара нет */
+/** 404, если хотя бы одного товара нет или он удалён */
 export async function findProducts(tx: Tx, ids: string[]) {
+  const alive = await keepAlive(tx, 'Product', ids);
+  if (alive.size !== new Set(ids).size) throw AppError.notFound('Товар не найден');
   const products = await tx.product.findMany({ where: { id: { in: ids } } });
-  if (products.length !== new Set(ids).size) throw AppError.notFound('Товар не найден');
   return new Map(products.map((p) => [p.id, p]));
 }

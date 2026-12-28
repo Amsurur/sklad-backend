@@ -1,6 +1,7 @@
 // Ответы без входа. Не сообщают, есть ли такой клиент и сколько товара осталось.
 
 import type { z } from 'zod';
+import { keepAlive } from '../../lib/alive.js';
 import { AppError } from '../../lib/errors.js';
 import { toLine, toNumber, totalOf } from '../../lib/money.js';
 import { nextNumber } from '../../lib/numbers.js';
@@ -13,7 +14,13 @@ async function openLink(tx: Tx, token: string) {
   const link = /^[\w-]+$/.test(token)
     ? await tx.orderLink.findUnique({
         where: { token },
-        include: { items: { include: { product: true }, orderBy: { product: { name: 'asc' } } } },
+        include: {
+          items: {
+            where: { product: { deletedAt: null } },
+            include: { product: true },
+            orderBy: { product: { name: 'asc' } },
+          },
+        },
       })
     : null;
   if (!link) throw AppError.notFound('Ссылка не найдена');
@@ -44,7 +51,18 @@ export async function insertOrder(
   at = new Date(),
 ) {
   const link = await openLink(tx, token);
-  const offered = new Map(link.items.map((i) => [i.productId, i]));
+  // Пока заказ сохраняется, его товары и оптовика нельзя удалить
+  if (link.wholesalerId && (await keepAlive(tx, 'Wholesaler', [link.wholesalerId])).size === 0) {
+    throw AppError.linkDisabled();
+  }
+  const alive = await keepAlive(
+    tx,
+    'Product',
+    items.map((i) => i.productId),
+  );
+  const offered = new Map(
+    link.items.filter((i) => alive.has(i.productId)).map((i) => [i.productId, i]),
+  );
   const unknown = items.flatMap(({ productId }, index) =>
     offered.has(productId)
       ? []
@@ -58,7 +76,14 @@ export async function insertOrder(
 
   const wholesalerId =
     link.wholesalerId ??
-    (await tx.wholesaler.upsert({ where: { phone }, create: { name, phone }, update: {} })).id;
+    (
+      await tx.wholesaler.upsert({
+        where: { phone },
+        create: { name, phone },
+        // Удалённый оптовик снова заказал: он возвращается в список
+        update: { deletedAt: null },
+      })
+    ).id;
 
   const order = await tx.order.create({
     data: {

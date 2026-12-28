@@ -1,11 +1,13 @@
 import type { Prisma, ReturnStatus } from '@prisma/client';
 import type { z } from 'zod';
+import { keepAlive } from '../../lib/alive.js';
 import { AppError } from '../../lib/errors.js';
 import { toNumber } from '../../lib/money.js';
 import { pageArgs, toPage, type PageQuery } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
 import { addStock } from '../../lib/stock.js';
 import { shopOf, type Cashier } from '../pos/service.js';
+import { requireShop } from '../shops/service.js';
 import type { returnInput, returnSchema } from './schema.js';
 
 const ref = { select: { id: true, name: true } } as const;
@@ -55,6 +57,9 @@ export async function createReturn(cashier: Cashier, input: z.output<typeof retu
       include: { returns: { where: { status: { not: 'REJECTED' } } } },
     });
     if (!item) throw AppError.notFound('Продажа не найдена');
+    const alive = await keepAlive(tx, 'Product', [item.productId]);
+    if (alive.size === 0) throw AppError.notFound('Товар удалён');
+    await requireShop(tx, shopId);
 
     const left = item.returns.reduce((sum, r) => sum - r.quantity, item.quantity);
     if (input.quantity > left) {

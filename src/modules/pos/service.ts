@@ -38,7 +38,10 @@ function toSale(
     items: sale.items.map((item) => ({
       ...toLine(item),
       id: item.id,
-      returnableQty: item.returns.reduce((left, r) => left - r.quantity, item.quantity),
+      // Удалённый товар вернуть нельзя: его остаток никто не увидит
+      returnableQty: item.product.deletedAt
+        ? 0
+        : item.returns.reduce((left, r) => left - r.quantity, item.quantity),
     })),
   };
 }
@@ -47,7 +50,11 @@ export async function listShopProducts(cashier: Cashier, search?: string) {
   const locationId = shopOf(cashier);
   const products = await prisma.product.findMany({
     // Всё, что когда-либо приходило в магазин: товар с нулём тоже виден
-    where: { ...productSearch(search), batches: { some: { stock: { some: { locationId } } } } },
+    where: {
+      ...productSearch(search),
+      deletedAt: null,
+      batches: { some: { stock: { some: { locationId } } } },
+    },
     orderBy: [{ name: 'asc' }, { id: 'asc' }],
   });
   const stock = await stockByProduct(

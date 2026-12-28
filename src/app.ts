@@ -38,7 +38,7 @@ export async function buildApp(
   await app.register(errorHandler);
   await app.register(cors, {
     origin: config.CORS_ORIGIN,
-    methods: ['GET', 'POST', 'PATCH'],
+    methods: ['GET', 'POST', 'PATCH', 'DELETE'],
   });
   // CSP выключен, потому что Swagger UI использует inline scripts
   await app.register(helmet, { contentSecurityPolicy: false });

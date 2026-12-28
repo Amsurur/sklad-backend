@@ -54,3 +54,6 @@ docker compose exec app node dist/prisma/seed.js
 - `src/lib/stock.ts`: списание по FIFO. Любое изменение остатков идёт через него.
 - `src/lib/money.ts`: суммы и расчёт реальной цены.
 - `src/lib/numbers.ts`: номера документов.
+- `src/lib/alive.ts`: удаление. Запись без истории стирается, с историей получает
+  `deletedAt`, поэтому в новых запросах к товарам, магазинам и оптовикам нужен
+  фильтр `deletedAt: null`.

@@ -1,5 +1,6 @@
 import { Prisma, type Wholesaler } from '@prisma/client';
 import type { z } from 'zod';
+import { lockForDelete, refuseIfUsed } from '../../lib/alive.js';
 import { AppError } from '../../lib/errors.js';
 import { toNumber } from '../../lib/money.js';
 import { pageArgs, toPage, type PageQuery } from '../../lib/pagination.js';
@@ -64,7 +65,7 @@ async function toWholesaler(row: Wholesaler): Promise<WholesalerDto> {
 }
 
 async function findWholesaler(id: string): Promise<Wholesaler> {
-  const row = await prisma.wholesaler.findUnique({ where: { id } });
+  const row = await prisma.wholesaler.findUnique({ where: { id, deletedAt: null } });
   if (!row) throw AppError.notFound('Оптовик не найден');
   return row;
 }
@@ -72,9 +73,12 @@ async function findWholesaler(id: string): Promise<Wholesaler> {
 export async function listWholesalers(query: PageQuery & { search?: string | undefined }) {
   const contains = containsText(query.search ?? '');
   const rows = await prisma.wholesaler.findMany({
-    where: query.search
-      ? { OR: [{ name: contains }, { phone: contains }, { shopName: contains }] }
-      : {},
+    where: {
+      deletedAt: null,
+      ...(query.search && {
+        OR: [{ name: contains }, { phone: contains }, { shopName: contains }],
+      }),
+    },
     ...pageArgs(query),
   });
   const { items, nextCursor } = toPage(rows, query.limit);
@@ -82,17 +86,25 @@ export async function listWholesalers(query: PageQuery & { search?: string | und
 }
 
 export async function createWholesaler(input: z.output<typeof wholesalerInput>) {
-  return toWholesaler(
-    await prisma.wholesaler.create({
-      data: {
-        name: input.name,
-        phone: input.phone,
-        shopName: input.shopName || null,
-        city: input.city || null,
-        address: input.address || null,
-      },
-    }),
-  );
+  const { phone } = input;
+  const data = {
+    name: input.name,
+    phone,
+    shopName: input.shopName || null,
+    city: input.city || null,
+    address: input.address || null,
+  };
+  const row = await prisma.$transaction(async (tx) => {
+    // Телефон удалённого оптовика: это тот же клиент, возвращаем его вместе с историей
+    const { count } = await tx.wholesaler.updateMany({
+      where: { phone, deletedAt: { not: null } },
+      data: { ...data, deletedAt: null },
+    });
+    return count === 1
+      ? tx.wholesaler.findUniqueOrThrow({ where: { phone } })
+      : tx.wholesaler.create({ data });
+  });
+  return toWholesaler(row);
 }
 
 export const getWholesaler = async (id: string) => toWholesaler(await findWholesaler(id));
@@ -102,7 +114,7 @@ export async function updateWholesaler(id: string, patch: z.output<typeof wholes
   const optional = (value: string | undefined) => (value === undefined ? undefined : value || null);
   return toWholesaler(
     await prisma.wholesaler.update({
-      where: { id },
+      where: { id, deletedAt: null },
       data: {
         name: patch.name,
         phone: patch.phone,
@@ -112,6 +124,32 @@ export async function updateWholesaler(id: string, patch: z.output<typeof wholes
       },
     }),
   );
+}
+
+export async function deleteWholesaler(id: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await lockForDelete(tx, 'Wholesaler', id, 'Оптовик не найден');
+    const newOrders = await tx.order.count({ where: { wholesalerId: id, status: 'NEW' } });
+    // Долг читаем последним: заказ могли отгрузить только что
+    const { debt } = (await totals(tx, [id]))(id);
+    refuseIfUsed([
+      [debt.gt(0), 'у оптовика есть долг'],
+      [newOrders > 0, 'есть новый заказ'],
+    ]);
+
+    // Без заказа не бывает ни накладных, ни оплат
+    const { _count: used } = await tx.wholesaler.findUniqueOrThrow({
+      where: { id },
+      select: { _count: { select: { links: true, orders: true } } },
+    });
+    if (used.links + used.orders === 0) {
+      await tx.wholesaler.delete({ where: { id } });
+    } else {
+      await tx.wholesaler.update({ where: { id }, data: { deletedAt: new Date() } });
+      // Личные ссылки перестают работать
+      await tx.orderLink.updateMany({ where: { wholesalerId: id }, data: { isActive: false } });
+    }
+  });
 }
 
 export async function listWholesalerShipments(id: string, query: PageQuery) {
@@ -143,7 +181,7 @@ export async function insertPayment(
 ) {
   // Блокировка оптовика: две оплаты сразу не превысят долг
   const locked = await tx.$queryRaw<unknown[]>`
-    SELECT 1 FROM "Wholesaler" WHERE "id" = ${wholesalerId}::uuid FOR UPDATE`;
+    SELECT 1 FROM "Wholesaler" WHERE "id" = ${wholesalerId}::uuid AND "deletedAt" IS NULL FOR UPDATE`;
   if (locked.length === 0) throw AppError.notFound('Оптовик не найден');
 
   const { debt } = (await totals(tx, [wholesalerId]))(wholesalerId);

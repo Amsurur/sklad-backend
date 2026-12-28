@@ -1,5 +1,6 @@
 import type { Location } from '@prisma/client';
 import type { z } from 'zod';
+import { keepAlive, lockForDelete, refuseIfUsed } from '../../lib/alive.js';
 import { AppError } from '../../lib/errors.js';
 import { toNumber } from '../../lib/money.js';
 import { prisma, type Tx } from '../../lib/prisma.js';
@@ -7,10 +8,12 @@ import { monthRange, today } from '../../lib/time.js';
 import { shopIncome } from '../reports/service.js';
 import type { shopInput, shopPatch, shopSchema } from './schema.js';
 
-/** 404, если магазина нет или это склад */
+/** 404, если магазина нет, он удалён или это склад */
 export async function requireShop(tx: Tx, id: string): Promise<void> {
   const shop = await tx.location.findFirst({ where: { id, type: 'SHOP' }, select: { id: true } });
-  if (!shop) throw AppError.notFound('Магазин не найден');
+  if (!shop || !(await keepAlive(tx, 'Location', [id])).has(id)) {
+    throw AppError.notFound('Магазин не найден');
+  }
 }
 
 async function toShops(shops: Location[]): Promise<z.input<typeof shopSchema>[]> {
@@ -34,7 +37,7 @@ async function toShops(shops: Location[]): Promise<z.input<typeof shopSchema>[]>
 
 export async function listShops() {
   const shops = await prisma.location.findMany({
-    where: { type: 'SHOP' },
+    where: { type: 'SHOP', deletedAt: null },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   });
   return { items: await toShops(shops), nextCursor: null };
@@ -56,4 +59,35 @@ export async function updateShop(id: string, { name, address }: z.output<typeof 
   });
   const [dto] = await toShops([shop]);
   return dto!;
+}
+
+export async function deleteShop(id: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    // Склад удалить нельзя: для этого endpoint его не существует
+    const shop = await tx.location.findFirst({ where: { id, type: 'SHOP' }, select: { id: true } });
+    if (!shop) throw AppError.notFound('Магазин не найден');
+    await lockForDelete(tx, 'Location', id, 'Магазин не найден');
+    const cashiers = await tx.user.count({ where: { shopId: id, isActive: true } });
+    const pendingReturns = await tx.returnRequest.count({
+      where: { saleItem: { sale: { shopId: id } }, status: 'PENDING' },
+    });
+    // Остаток читаем последним: возврат могли разрешить только что
+    const inStock = await tx.stock.count({ where: { locationId: id, quantity: { gt: 0 } } });
+    refuseIfUsed([
+      [inStock > 0, 'в магазине есть товар'],
+      [cashiers > 0, 'сначала отключите кассиров или переведите их в другой магазин'],
+      [pendingReturns > 0, 'есть запрос на возврат без решения'],
+    ]);
+
+    // Товар попадает в магазин только по накладной, без неё не бывает и продаж
+    const { _count: used } = await tx.location.findUniqueOrThrow({
+      where: { id },
+      select: { _count: { select: { users: true, shipments: true } } },
+    });
+    if (used.users + used.shipments === 0) {
+      await tx.location.delete({ where: { id } });
+    } else {
+      await tx.location.update({ where: { id }, data: { deletedAt: new Date() } });
+    }
+  });
 }

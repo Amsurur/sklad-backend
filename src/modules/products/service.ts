@@ -1,5 +1,6 @@
 import { Prisma, type Product } from '@prisma/client';
 import type { z } from 'zod';
+import { lockForDelete, refuseIfUsed } from '../../lib/alive.js';
 import { AppError } from '../../lib/errors.js';
 import { toNumber } from '../../lib/money.js';
 import { nextNumber } from '../../lib/numbers.js';
@@ -71,7 +72,7 @@ async function withStockOne(product: Product): Promise<ProductDto> {
 
 export async function listProducts(query: PageQuery & { search?: string | undefined }) {
   const rows = await prisma.product.findMany({
-    where: productSearch(query.search),
+    where: { ...productSearch(query.search), deletedAt: null },
     ...pageArgs(query),
   });
   const { items, nextCursor } = toPage(rows, query.limit);
@@ -97,14 +98,46 @@ export async function updateProduct(
 ): Promise<ProductDto> {
   const { color, ...rest } = patch;
   const product = await prisma.product.update({
-    where: { id },
+    where: { id, deletedAt: null },
     data: { ...rest, ...(color === undefined ? {} : { color: color || null }) },
   });
   return withStockOne(product);
 }
 
+export async function deleteProduct(id: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await lockForDelete(tx, 'Product', id, 'Товар не найден');
+    const newOrders = await tx.orderItem.count({
+      where: { productId: id, order: { status: 'NEW' } },
+    });
+    const pendingReturns = await tx.returnRequest.count({
+      where: { saleItem: { productId: id }, status: 'PENDING' },
+    });
+    // Остаток читаем последним: отмена или возврат могли закончиться только что
+    const inStock = await tx.stock.count({
+      where: { batch: { productId: id }, quantity: { gt: 0 } },
+    });
+    refuseIfUsed([
+      [inStock > 0, 'товар есть на складе или в магазине'],
+      [newOrders > 0, 'товар есть в новом заказе'],
+      [pendingReturns > 0, 'есть запрос на возврат без решения'],
+    ]);
+
+    // Без прихода не бывает ни накладных, ни продаж
+    const { _count: used } = await tx.product.findUniqueOrThrow({
+      where: { id },
+      select: { _count: { select: { batches: true, linkItems: true, orderItems: true } } },
+    });
+    if (used.batches + used.linkItems + used.orderItems === 0) {
+      await tx.product.delete({ where: { id } });
+    } else {
+      await tx.product.update({ where: { id }, data: { deletedAt: new Date() } });
+    }
+  });
+}
+
 export async function getProduct(id: string): Promise<z.input<typeof productDetailsSchema>> {
-  const product = await prisma.product.findUnique({ where: { id } });
+  const product = await prisma.product.findUnique({ where: { id, deletedAt: null } });
   if (!product) throw AppError.notFound();
 
   const [dto, batches, shops] = await Promise.all([
@@ -119,7 +152,7 @@ export async function getProduct(id: string): Promise<z.input<typeof productDeta
       FROM "Stock" s
       JOIN "Batch" b ON b."id" = s."batchId"
       JOIN "Location" l ON l."id" = s."locationId"
-      WHERE b."productId" = ${id}::uuid AND l."type" = 'SHOP'
+      WHERE b."productId" = ${id}::uuid AND l."type" = 'SHOP' AND l."deletedAt" IS NULL
       GROUP BY l."id"
       ORDER BY l."name"`,
   ]);
@@ -131,9 +164,11 @@ export async function getProduct(id: string): Promise<z.input<typeof productDeta
 }
 
 export async function listMovements(productId: string, query: PageQuery) {
-  if (!(await prisma.product.findUnique({ where: { id: productId }, select: { id: true } }))) {
-    throw AppError.notFound();
-  }
+  const product = await prisma.product.findUnique({
+    where: { id: productId, deletedAt: null },
+    select: { id: true },
+  });
+  if (!product) throw AppError.notFound();
   const rows = await prisma.stockMovement.findMany({
     where: { productId },
     include: {

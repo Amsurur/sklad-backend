@@ -29,24 +29,30 @@ export async function listCashiers() {
 }
 
 export async function createCashier({ password, ...input }: z.output<typeof cashierInput>) {
-  await requireShop(prisma, input.shopId);
   const passwordHash = await hashPassword(password);
-  return toCashier(
-    await prisma.user.create({ data: { ...input, passwordHash, role: 'CASHIER' }, select }),
-  );
+  return prisma.$transaction(async (tx) => {
+    await requireShop(tx, input.shopId);
+    return toCashier(
+      await tx.user.create({ data: { ...input, passwordHash, role: 'CASHIER' }, select }),
+    );
+  });
 }
 
 export async function updateCashier(
   id: string,
   { password, ...patch }: z.output<typeof cashierPatch>,
 ) {
-  if (patch.shopId) await requireShop(prisma, patch.shopId);
   const passwordHash = password ? await hashPassword(password) : undefined;
 
   return prisma.$transaction(async (tx) => {
     // Через этот endpoint нельзя изменить админа
-    const found = await tx.user.findFirst({ where: { id, role: 'CASHIER' }, select: { id: true } });
+    const found = await tx.user.findFirst({
+      where: { id, role: 'CASHIER' },
+      select: { shopId: true },
+    });
     if (!found) throw AppError.notFound();
+    // Магазин отключённого кассира могли удалить: включить его там уже нельзя
+    if (patch.shopId || patch.isActive) await requireShop(tx, patch.shopId ?? found.shopId!);
 
     const cashier = await tx.user.update({
       where: { id },

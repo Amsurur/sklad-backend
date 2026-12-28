@@ -28,7 +28,7 @@ export type App = Awaited<ReturnType<typeof buildApp>>;
 /** HTTP-клиент: api('GET /products', token, body) */
 export function client(app: App) {
   return async (endpoint: string, token?: string, payload?: object) => {
-    const [method, path] = endpoint.split(' ') as ['GET' | 'POST' | 'PATCH', string];
+    const [method, path] = endpoint.split(' ') as ['GET' | 'POST' | 'PATCH' | 'DELETE', string];
     const res = await app.inject({
       method,
       url: `/api/v1${path}`,
